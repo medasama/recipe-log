@@ -180,18 +180,42 @@
 
   .day-siblings-strip { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 10px; margin-bottom: 12px; border-bottom: 1px dashed var(--line); }
   .day-sibling-item {
-    flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 3px;
+    flex-shrink: 0; display: flex; flex-direction: column; align-items: center; gap: 3px; width: 60px;
     cursor: pointer; border: none; background: none; padding: 0; font-family: inherit; opacity: 0.55;
   }
   .day-sibling-item.active { opacity: 1; }
   .day-sibling-thumb, .day-sibling-thumb-placeholder {
-    width: 40px; height: 40px; border-radius: 2px; box-sizing: border-box; border: 2px solid transparent;
+    width: 56px; height: 56px; border-radius: 2px; box-sizing: border-box; border: 2px solid transparent;
   }
   .day-sibling-thumb { object-fit: cover; display: block; }
-  .day-sibling-thumb-placeholder { display: flex; align-items: center; justify-content: center; background: var(--paper); font-size: 16px; }
+  .day-sibling-thumb-placeholder { display: flex; align-items: center; justify-content: center; background: var(--paper); font-size: 18px; }
   .day-sibling-item.active .day-sibling-thumb,
   .day-sibling-item.active .day-sibling-thumb-placeholder { border-color: var(--sage); }
   .day-sibling-time { font-size: 10px; color: var(--ink-light); }
+  .day-sibling-title {
+    font-size: 11px; color: var(--ink); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .day-sibling-item.active .day-sibling-title { font-weight: 700; }
+
+  /* 料理タブの編集画面は、どの料理か見分けやすいよう写真を大きく表示する */
+  #cook-app .photo-row { flex-wrap: wrap; align-items: flex-end; }
+  #cook-app .photo-preview-wrap.compact img { max-height: 200px; max-width: 240px; }
+
+  /* 同じ日の記録と内容を入れ替える */
+  .swap-row { margin-bottom: 16px; }
+  .swap-item {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left; margin-top: 6px;
+    background: transparent; border: 1px solid var(--line); border-radius: 3px; padding: 6px 8px;
+    font-family: inherit; color: var(--ink); cursor: pointer;
+  }
+  .swap-item:active { background: #ece7d8; }
+  .swap-item-thumb, .swap-item-thumb-ph { width: 44px; height: 44px; border-radius: 2px; flex-shrink: 0; }
+  .swap-item-thumb { object-fit: cover; display: block; }
+  .swap-item-thumb-ph { display: flex; align-items: center; justify-content: center; border: 1px dashed var(--line); color: var(--ink-light); }
+  .swap-item-text { min-width: 0; flex: 1; }
+  .swap-item-time { font-size: 11px; color: var(--ink-light); }
+  .swap-item-title { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .swap-item-note { font-size: 11px; color: var(--sage); flex-shrink: 0; }
 
   .mode-toggle, .form-type-toggle { display: flex; gap: 0; margin-bottom: 14px; border: 1px solid var(--line); border-radius: 4px; overflow: hidden; }
   .mode-toggle-btn, .form-type-btn {
@@ -427,6 +451,14 @@
       <div class="form-row">
         <label>メニュー</label>
         <input type="text" id="input-menu" placeholder="例：唐揚げ弁当、天ぷらそば">
+      </div>
+    </div>
+
+    <div class="swap-row" id="swap-row" style="display:none;">
+      <button type="button" class="btn-outline" id="swap-btn">↔ 同じ日の記録と内容を入れ替える</button>
+      <div id="swap-picker" style="display:none;">
+        <p class="hint">入れ替える相手を選んでください。タイトル・材料・作り方（外食なら店名・メニュー）が入れ替わります。写真と時刻はそのままです。</p>
+        <div id="swap-list"></div>
       </div>
     </div>
 
@@ -1344,12 +1376,123 @@ function renderDaySiblingsStrip(entry) {
     <button type="button" class="day-sibling-item${s.id === entry.id ? ' active' : ''}" data-id="${esc(s.id)}">
       ${s.photo ? `<img class="day-sibling-thumb" src="${s.photo}" alt="">` : `<div class="day-sibling-thumb-placeholder">🍚</div>`}
       <span class="day-sibling-time mono">${esc(formatDateTime(s.datetime).split(' ').pop())}</span>
+      <span class="day-sibling-title">${esc(s.title || '(未入力)')}</span>
     </button>
   `).join('');
   strip.style.display = 'flex';
   strip.querySelectorAll('.day-sibling-item').forEach(btn => {
     btn.addEventListener('click', () => handleEdit(btn.getAttribute('data-id')));
   });
+}
+
+// ---- 同じ日の記録と内容（タイトル・材料・作り方）を入れ替える ----
+// 写真と時刻は動かさない。移す先が空（写真だけ）なら、実質「移動」になる。
+function readFormText() {
+  const title = document.getElementById('input-title').value.trim();
+  let comment, fallbackTitle;
+  if (formMode === 'eatout') {
+    const shopName = document.getElementById('input-shop').value.trim();
+    const menuItem = document.getElementById('input-menu').value.trim();
+    comment = (shopName || menuItem) ? buildEatoutComment(shopName, menuItem) : "";
+    fallbackTitle = [shopName, menuItem].filter(Boolean).join(" - ");
+  } else {
+    comment = buildComment(collectIngredients(), document.getElementById('input-comment').value.trim());
+    fallbackTitle = comment;
+  }
+  return { title: title || fallbackTitle || "", comment };
+}
+
+function updateSwapRow(entry) {
+  const row = document.getElementById('swap-row');
+  document.getElementById('swap-picker').style.display = 'none';
+  const others = entry ? getSameDateEntries(entry).filter(e => e.id !== entry.id) : [];
+  row.style.display = others.length ? 'block' : 'none';
+}
+
+function renderSwapPicker() {
+  const me = entries.find(e => e.id === editingId);
+  const list = document.getElementById('swap-list');
+  if (!me) { list.innerHTML = ''; return; }
+  const others = getSameDateEntries(me).filter(e => e.id !== me.id);
+  list.innerHTML = others.map(s => {
+    const empty = !s.title && !s.comment;
+    return `
+      <button type="button" class="swap-item" data-id="${esc(s.id)}">
+        ${s.photo ? `<img class="swap-item-thumb" src="${s.photo}" alt="">` : `<div class="swap-item-thumb-ph">🍚</div>`}
+        <div class="swap-item-text">
+          <div class="swap-item-time mono">${esc(formatDateTime(s.datetime).split(' ').pop())}</div>
+          <div class="swap-item-title">${esc(s.title || '(タイトル未入力)')}</div>
+        </div>
+        <span class="swap-item-note">${empty ? '空・ここに移す' : '入れ替える'}</span>
+      </button>
+    `;
+  }).join('');
+  list.querySelectorAll('.swap-item').forEach(btn => {
+    btn.addEventListener('click', () => handleSwapWith(btn.getAttribute('data-id')));
+  });
+}
+
+let swapping = false;
+async function handleSwapWith(targetId) {
+  if (swapping) return;
+  const a = entries.find(e => e.id === editingId);
+  const b = entries.find(e => e.id === targetId);
+  if (!a || !b) return;
+  swapping = true;
+  setFormError("");
+  try {
+    // 相手の写真が未取得のまま書き込むと写真が消えるため、先に取得する（取得できなければ何も書かずに中止）
+    if (b.photo === undefined) {
+      try {
+        const row = await withRetry(() => dbGetPhoto(b.id), 2);
+        b.photo = row ? (row.photo || null) : null;
+        b.photo_hash = row ? (row.photo_hash || null) : null;
+      } catch (err) {
+        setFormError("相手の記録の写真を読み込めなかったため、入れ替えを中止しました（記録は変更していません）。少し待ってからもう一度お試しください。");
+        return;
+      }
+    }
+    const mine = readFormText();
+    const bEmpty = !b.title && !b.comment;
+    const msg = bEmpty
+      ? `この記録の内容を、選んだ記録（${formatDateTime(b.datetime).split(' ').pop()}・写真だけ）に移します。この記録の内容は空になります。よろしいですか？`
+      : `この記録の内容と、『${b.title || '(タイトル未入力)'}』（${formatDateTime(b.datetime).split(' ').pop()}）の内容を入れ替えます。写真と時刻はそのままです。よろしいですか？`;
+    if (!window.confirm(msg)) return;
+
+    const dtVal = document.getElementById('input-datetime').value;
+    const dtOk = dtVal && !isNaN(new Date(dtVal).getTime());
+    // 2件を1回の通信でまとめて書き込む（片方だけ書き換わって中身が消えることがないように）
+    const rowA = {
+      id: a.id,
+      datetime: dtOk ? new Date(dtVal).toISOString() : a.datetime,
+      title: b.title || "",
+      comment: b.comment || "",
+      photo: currentPhotoDataUrl,
+      photo_hash: currentPhotoHash
+    };
+    const rowB = {
+      id: b.id,
+      datetime: b.datetime,
+      title: mine.title,
+      comment: mine.comment,
+      photo: b.photo || null,
+      photo_hash: b.photo_hash || null
+    };
+    try {
+      const { error } = await supabaseClient.from(TABLE).upsert([rowA, rowB]);
+      if (error) throw error;
+    } catch (err) {
+      setFormError("入れ替えに失敗しました（記録は変更されていません）。もう一度お試しください。");
+      return;
+    }
+    entries = entries.map(e => e.id === a.id ? rowA : (e.id === b.id ? rowB : e));
+    entries.sort((x, y) => new Date(y.datetime) - new Date(x.datetime));
+    renderList();
+    document.getElementById('swap-picker').style.display = 'none';
+    await handleEdit(b.id);
+  } finally {
+    swapping = false;
+  }
 }
 
 async function handleEdit(id) {
@@ -1391,6 +1534,7 @@ async function handleEdit(id) {
     document.getElementById('photo-preview-wrap').style.display = 'none';
   }
   renderDaySiblingsStrip(entry);
+  updateSwapRow(entry);
   document.querySelector('#form-panel .form-head h2').textContent = '記録を編集';
   document.getElementById('save-btn').textContent = '更新する';
   document.getElementById('form-panel').style.display = 'block';
@@ -1481,6 +1625,7 @@ function resetForm() {
   document.getElementById('file-input').value = "";
   document.getElementById('day-siblings-strip').style.display = 'none';
   document.getElementById('day-siblings-strip').innerHTML = '';
+  updateSwapRow(null);
   document.getElementById('form-panel').style.display = 'none';
   document.getElementById('open-form-btn').style.display = 'inline-flex';
   document.querySelector('#form-panel .form-head h2').textContent = '新しい記録';
@@ -1521,6 +1666,12 @@ document.getElementById('open-form-btn').addEventListener('click', () => {
   document.getElementById('open-form-btn').style.display = 'none';
 });
 document.getElementById('close-form-btn').addEventListener('click', resetForm);
+document.getElementById('swap-btn').addEventListener('click', () => {
+  const picker = document.getElementById('swap-picker');
+  const opening = picker.style.display === 'none';
+  if (opening) renderSwapPicker();
+  picker.style.display = opening ? 'block' : 'none';
+});
 document.getElementById('quick-photo-btn').addEventListener('click', () => document.getElementById('quick-photo-input').click());
 document.getElementById('quick-photo-input').addEventListener('change', (e) => {
   const files = e.target.files;
