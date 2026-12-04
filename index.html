@@ -262,6 +262,32 @@
   }
   .date-group:first-child .date-heading { margin-top: 4px; }
 
+  /* 日付ごと表示：朝食・昼食・夕食にまとめ、タップで開いて中身ごとに編集 */
+  .meal-group {
+    margin-bottom: 10px; border: 1px solid var(--line); border-radius: 3px;
+    background: var(--paper-card); box-shadow: 2px 3px 0 rgba(43,58,66,0.06);
+  }
+  .meal-head {
+    display: block; width: 100%; text-align: left; font-family: inherit; color: var(--ink);
+    background: none; border: none; padding: 10px 12px; cursor: pointer;
+  }
+  .meal-head:active { background: #ece7d8; }
+  .meal-head-row { display: flex; align-items: center; gap: 8px; }
+  .meal-name { font-size: 14px; font-weight: 500; }
+  .meal-count { font-size: 11px; color: var(--ink-light); }
+  .meal-chevron { margin-left: auto; color: var(--ink-light); font-size: 12px; transition: transform 0.15s ease; }
+  .meal-group.open .meal-chevron { transform: rotate(180deg); }
+  .meal-summary { display: flex; align-items: center; gap: 8px; margin-top: 8px; min-width: 0; }
+  .meal-group.open .meal-summary { display: none; }
+  .meal-thumbs { display: flex; gap: 4px; flex-shrink: 0; }
+  .meal-thumb, .meal-thumb-ph { width: 36px; height: 36px; border-radius: 2px; flex-shrink: 0; }
+  .meal-thumb { object-fit: cover; display: block; }
+  .meal-thumb-ph { display: flex; align-items: center; justify-content: center; border: 1px dashed var(--line); color: var(--ink-light); font-size: 14px; }
+  .meal-more { font-size: 11px; color: var(--ink-light); align-self: center; }
+  .meal-titles { font-size: 12px; color: var(--ink-light); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+  .meal-body { display: none; padding: 0 8px 8px; }
+  .meal-group.open .meal-body { display: block; }
+
   .top-actions { padding: 0 16px 4px; display:flex; gap:10px; flex-wrap:wrap; align-items:center; justify-content:flex-end; }
   @media (min-width: 480px) { .top-actions { padding: 0 24px 4px; } }
   #lb-top-actions { justify-content: flex-start; }
@@ -598,6 +624,7 @@ let editingId = null;
 let viewMode = 'list';
 try { viewMode = localStorage.getItem('recipeLogViewMode') || 'list'; } catch (e) {}
 let formMode = 'cook';
+const openMeals = new Set(); // 開いている食事グループ（再描画しても開いたままにする）
 
 // ---- 重複検出用ハッシュ(写真データの内容からSHA-256を計算) ----
 async function sha256Hex(text) {
@@ -1075,6 +1102,14 @@ async function loadPhotosInBackground() {
 
 function applyPhotoToCard(entry) {
   if (!entry.photo) return;
+  document.querySelectorAll(`#cook-app .meal-thumb-ph[data-id="${CSS.escape(entry.id)}"]`).forEach(ph => {
+    const img = document.createElement('img');
+    img.className = 'meal-thumb';
+    img.setAttribute('data-id', entry.id);
+    img.src = entry.photo;
+    img.alt = '';
+    ph.replaceWith(img);
+  });
   document.querySelectorAll(`#cook-app .entry[data-id="${CSS.escape(entry.id)}"]`).forEach(card => {
     const ph = card.querySelector('.thumb-placeholder');
     if (!ph) return;
@@ -1132,6 +1167,59 @@ function groupEntriesByDate(items) {
   return groups;
 }
 
+// ---- 食事（朝食・昼食・夕食）への振り分け：記録の時刻から判定 ----
+// 境界を変えたいときはここの from / to（0:00からの分）を書き換えるだけ
+const MEAL_DEFS = [
+  { id: 'breakfast', label: '🌅 朝食', from: 4 * 60,  to: 11 * 60 },
+  { id: 'lunch',     label: '☀️ 昼食', from: 11 * 60, to: 15 * 60 },
+  { id: 'dinner',    label: '🌙 夕食', from: 17 * 60, to: 22 * 60 },
+  { id: 'other',     label: '🍵 間食・夜食' }
+];
+
+function mealIdOf(iso) {
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return 'other';
+  const m = d.getHours() * 60 + d.getMinutes();
+  const hit = MEAL_DEFS.find(def => def.from !== undefined && m >= def.from && m < def.to);
+  return hit ? hit.id : 'other';
+}
+
+// 1日分の記録を、朝食→昼食→夕食→その他の順に、時刻の早い順でまとめる
+function groupByMeal(items) {
+  const sorted = items.slice().sort((a, b) => new Date(a.datetime) - new Date(b.datetime));
+  return MEAL_DEFS
+    .map(def => ({ def, items: sorted.filter(e => mealIdOf(e.datetime) === def.id) }))
+    .filter(m => m.items.length > 0);
+}
+
+function mealGroupHtml(dateKey, meal) {
+  const key = `${dateKey}|${meal.def.id}`;
+  const open = openMeals.has(key);
+  const shown = meal.items.slice(0, 4);
+  const more = meal.items.length - shown.length;
+  const titles = meal.items.map(e => e.title).filter(Boolean).join('・');
+  const thumbs = shown.map(e => e.photo
+    ? `<img class="meal-thumb" data-id="${esc(e.id)}" src="${e.photo}" alt="">`
+    : `<div class="meal-thumb-ph" data-id="${esc(e.id)}">🍚</div>`).join('');
+  return `
+    <section class="meal-group${open ? ' open' : ''}" data-key="${esc(key)}">
+      <button type="button" class="meal-head">
+        <div class="meal-head-row">
+          <span class="meal-name serif">${meal.def.label}</span>
+          <span class="meal-count mono">${meal.items.length}件</span>
+          <span class="meal-chevron">▼</span>
+        </div>
+        <div class="meal-summary">
+          <div class="meal-thumbs">${thumbs}</div>
+          ${more > 0 ? `<span class="meal-more">+${more}</span>` : ''}
+          <span class="meal-titles">${titles ? esc(titles) : '(タイトル未入力)'}</span>
+        </div>
+      </button>
+      <div class="meal-body"><div class="grid">${meal.items.map(entryCardHtml).join('')}</div></div>
+    </section>
+  `;
+}
+
 function setViewMode(mode) {
   viewMode = mode;
   try { localStorage.setItem('recipeLogViewMode', mode); } catch (e) {}
@@ -1160,13 +1248,21 @@ function renderList() {
     list.innerHTML = groups.map(g => `
       <div class="date-group">
         <h2 class="date-heading serif">${esc(formatDateHeading(g.items[0].datetime))}</h2>
-        <div class="grid">${g.items.map(entryCardHtml).join("")}</div>
+        ${groupByMeal(g.items).map(m => mealGroupHtml(g.key, m)).join("")}
       </div>
     `).join("");
   } else {
     list.innerHTML = `<div class="grid">${entries.map(entryCardHtml).join("")}</div>`;
   }
 
+  list.querySelectorAll('.meal-head').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const group = btn.closest('.meal-group');
+      const key = group.getAttribute('data-key');
+      const nowOpen = group.classList.toggle('open');
+      if (nowOpen) openMeals.add(key); else openMeals.delete(key);
+    });
+  });
   list.querySelectorAll('.entry').forEach(el => {
     el.addEventListener('click', () => handleEdit(el.getAttribute('data-id')));
   });
